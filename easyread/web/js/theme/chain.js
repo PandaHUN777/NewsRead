@@ -177,7 +177,7 @@ window.PR = window.PR || {};
 
   /* 比較用：一環的各欄位顯示成文字（新版的環節，或我的草稿轉成的環節） */
   function cmpRows(link, tx, withCompany) {
-    const src = (s) => { const v = sourceView(s); return v.kind === "url" ? v.url : v.kind === "item" ? tx.item(v.id) : tx.noSource; };
+    const src = (s) => { const v = sourceView(s); return v.kind === "url" ? v.url : v.kind === "item" ? itemText(v.id, tx) : tx.noSource; };
     const rows = [[tx.from + " → " + tx.to, nodeText(link.from) + " → " + nodeText(link.to)], [tx.relation, link.relation || ""],
                   [tx.sourceCol, src(link.source)]];
     if (withCompany) {
@@ -256,7 +256,7 @@ window.PR = window.PR || {};
     rows.push({ label: tx.fOneLiner, hidden: true, value: text(f.one_liner), prov: prov.one_liner });
     rows.push({ label: tx.fAnalogy, hidden: true, value: text(f.analogy), prov: prov.analogy });
     const o = f.origin;
-    const origin = o ? [o.kind === "market_first" ? tx.originMarket : tx.originNews, o.item_id ? tx.item(o.item_id) : "", o.rotation_event || ""]
+    const origin = o ? [o.kind === "market_first" ? tx.originMarket : tx.originNews, o.item_id ? itemText(o.item_id, tx) : "", o.rotation_event || ""]
       .filter(Boolean).join(" · ") : tx.pvBlank;
     rows.push({ label: tx.fOrigin, hidden: true, value: origin, prov: prov.origin });
     (Array.isArray(f.second_order) ? f.second_order : []).forEach((s, i) =>
@@ -286,11 +286,22 @@ window.PR = window.PR || {};
       + `<button class="btn sm primary" value="publish">${esc(tx.pvConfirm(next))}</button></div></form>`;
   }
 
+  /* 資料庫裡那則資料的標題（ticket 126）；名單沒載入或那則不在資料庫就是 null，畫面改顯示「資料 {id}」 */
+  function itemTitle(id) {
+    const hit = (S.items || []).find((it) => it.id === id);
+    return hit && typeof hit.title === "string" && hit.title.trim() ? hit.title : null;
+  }
+  const itemText = (id, tx) => itemTitle(id) || tx.item(id);
+
   /* ---------- 畫面 ---------- */
   function sourceHtml(src, tx) {
     const s = sourceView(src);
     if (s.kind === "url") return `<a class="cite" href="${esc(s.url)}" title="${esc(s.url)}" target="_blank" rel="noopener noreferrer" data-no-i18n>${esc(s.url)}</a>`;
-    if (s.kind === "item") return `<span class="cite" data-no-i18n>${esc(tx.item(s.id))}</span>`;
+    if (s.kind === "item") {
+      const title = itemTitle(s.id);
+      return title ? `<a class="cite" href="/read/${esc(encodeURIComponent(s.id))}" title="${esc(title)}" data-no-i18n>${esc(title)}</a>`
+                   : `<span class="cite" data-no-i18n>${esc(tx.item(s.id))}</span>`;
+    }
     return `<span class="cite none">${esc(tx.noSource)}</span>`;
   }
 
@@ -458,6 +469,13 @@ window.PR = window.PR || {};
     } catch (e) { /* 名單讀不到也能看因果鏈；新增時下拉選單是空的 */ }
   }
 
+  /* 名單回來之後：出處要等資料名單才有標題，所以重畫；表單開著時不重畫（會清掉打到一半的內容），只更新標題 */
+  function afterLists() {
+    if (S.view && !S.editing) { render(); return; }
+    const t = PR.$("#title");
+    if (t) t.textContent = S.title;
+  }
+
   const chainUrl = () => "/api/themes/" + encodeURIComponent(S.id) + "/chain";
 
   /* 新增或修改一環時被擋：讀新版、表單和打的內容留著；要改的那一環在新版裡找不到時改成新增。讀不到新版就留在舊版，下次重送再試 */
@@ -601,11 +619,11 @@ window.PR = window.PR || {};
       const b = PR.$("[data-act=compare]", root);
       if (b) b.setAttribute("aria-expanded", "true");
     });
-    loadLists().then(() => { const t = PR.$("#title"); if (t) t.textContent = S.title; });
+    loadLists().then(afterLists);
     load();
   }
 
   PR.themeChain = { sourceView, shareView, nodeText, pending, blankDraft, toDraft, payload, fieldKey, capChoices, entityIsCompany,
-                    matchLink, cmpRows, viewHtml, act, submit, anyAi, previewRows, previewHtml, MAX_CHOICES, MAX_LINKS, state: S };
+                    matchLink, cmpRows, viewHtml, act, submit, anyAi, previewRows, previewHtml, afterLists, MAX_CHOICES, MAX_LINKS, state: S };
   document.addEventListener("DOMContentLoaded", init);
 })(window.PR);

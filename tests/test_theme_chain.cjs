@@ -37,6 +37,18 @@ test("every link shows its source: a safe url link, an item, or an explicit no-s
   assert.match(html, /沒有出處/);
 });
 
+test("an item source shows the item's title, linked to the reader (ticket 126)", () => {
+  const links = [link({ source: { item_id: "w1" } }), link({ index: 1, source: { item_id: "gone" } })];
+  const html = render(view(links), { items: [{ id: "w1", title: "範例晶圓廠 <擴產>" }] });
+  assert.match(html, /<a class="cite" href="\/read\/w1" title="範例晶圓廠 &lt;擴產&gt;" data-no-i18n>範例晶圓廠 &lt;擴產&gt;<\/a>/);
+  assert.doesNotMatch(html, /資料 w1/);
+  assert.match(html, /<span class="cite" data-no-i18n>資料 gone<\/span>/);  // 不在資料庫：照舊顯示 id
+  const rows = C.cmpRows(link({ source: { item_id: "w1" } }), { from: "從", to: "到", relation: "關係", sourceCol: "出處", noSource: "沒有出處", item: (id) => "資料 " + id }, false);
+  assert.equal(rows[2][1], "範例晶圓廠 <擴產>");
+  const html2 = render(view([link({ source: { item_id: "a/b?c" } })]), { items: [{ id: "a/b?c", title: "T" }] });
+  assert.match(html2, /href="\/read\/a%2Fb%3Fc"/);
+});
+
 test("AI inference links are dashed and marked until I confirm them; confirmed ones say so", () => {
   const html = render(view([link({ index: 0, source: null, inferred: true }), link({ index: 1, source: null, inferred: true, confirmed: true }), link({ index: 2 })], { unconfirmed: 1 }));
   const items = html.split("<li").slice(1);
@@ -468,3 +480,32 @@ test("publish opens the preview first; cancelling or Esc sends nothing, confirmi
   assert.equal(d.innerHTML, "");
 });
 
+
+test("the preview's origin shows the item's title when the library list has it (ticket 126)", () => {
+  Object.assign(C.state, { items: [{ id: "item-3", title: "範例雲端廠加碼 AI 伺服器" }] });
+  try {
+    const origin = C.previewRows(PREVIEW()).find((r) => r.label === "起源");
+    assert.equal(origin.value, "消息先動 · 範例雲端廠加碼 AI 伺服器");
+  } finally { C.state.items = []; }
+});
+
+test("the chain is redrawn once the library list arrives, but not while a form is open (ticket 126)", () => {
+  const PR = {
+    lang: "zh-TW",
+    t: (s, values = {}) => s.replace(/\{(\w+)\}/g, (m, key) => values[key] ?? m),
+    esc: (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  };
+  const el = { "#view": { innerHTML: "" }, "#title": { textContent: "" }, "#state": { innerHTML: "" } };
+  PR.$ = (sel) => el[sel] || null;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../easyread/web/js/theme/chain.js"), "utf8"), { window: { PR }, document: { addEventListener() {} } });
+  const T = PR.themeChain;
+  Object.assign(T.state, { status: "ready", view: view([link({ source: { item_id: "w1" } })]), editing: null, entities: [], note: "", title: "範例題材",
+                            items: [{ id: "w1", title: "範例晶圓廠擴產" }] });
+  T.afterLists();
+  assert.match(el["#view"].innerHTML, /範例晶圓廠擴產/);
+  el["#view"].innerHTML = "unchanged";
+  T.state.editing = T.blankDraft ? { index: null, draft: T.blankDraft() } : { index: null };
+  T.afterLists();
+  assert.equal(el["#view"].innerHTML, "unchanged");  // 表單開著：不重畫
+  assert.equal(el["#title"].textContent, "範例題材");
+});
