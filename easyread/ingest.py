@@ -403,6 +403,69 @@ def split_title(title: str) -> tuple[str, str]:
     return title, ""
 
 
+# 標題結尾常見的版面名稱：媒體名稱拿掉之後，結尾剩這種短詞才一起拿掉
+_SECTIONS = frozenset({  # i18n-ok 媒體版面名稱
+    "財經", "國際", "科技", "產業", "股市", "台股", "美股", "證券", "要聞", "焦點", "新聞", "即時", "即時新聞", "政治", "社會",  # i18n-ok
+    "兩岸", "頭條", "市場", "金融", "全球", "生活", "地方", "娛樂", "體育", "財經新聞", "國際新聞", "科技新聞",  # i18n-ok
+    "markets", "market", "business", "technology", "tech", "world", "finance", "economy", "news", "stocks", "investing",
+})
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[\s.\-_]+", "", s).casefold()
+
+
+_LATIN = re.compile(r"[a-z0-9]+")
+
+
+def _names_site(segment: str, names: list[str]) -> bool:
+    """這一段是不是媒體名稱（不分大小寫、不看空白和點）。
+    跟名稱一樣就算；中文名稱出現在這段裡（「三立新聞網 SETN.COM」），或這段是中文名稱的開頭（「鉅亨網」對「鉅亨網新聞中心」）也算；
+    英文名稱要是這段開頭或結尾的整個字，其他字都不是小寫開頭（「CNN Politics」算，「What it means for Google」不算）。"""
+    seg = _squash(segment)
+    if not seg:
+        return False
+    words = [w for w in re.split(r"[\s.\-_]+", segment.strip()) if w]
+    for n in names:
+        if seg == n:
+            return True
+        if not _LATIN.fullmatch(n):
+            if n in seg or (len(seg) >= 3 and not _LATIN.fullmatch(seg) and n.startswith(seg)):
+                return True
+            continue
+        for i in range(1, len(words)):
+            for run, rest in ((words[:i], words[i:]), (words[-i:], words[:-i])):
+                if "".join(run).casefold() == n and not any(w[0].islower() for w in rest):
+                    return True
+    return False
+
+
+def clean_title(title: str, publisher: str, url: str) -> str:
+    """去掉標題結尾的「｜版面｜媒體」：先拿掉媒體名稱那幾段，之後結尾剩下的版面名稱（_SECTIONS）也拿掉。
+    媒體名稱看 publisher 和網站名稱（site_of 的第一段）；英文名稱少於 3 個字母（FT、AP）不比，免得配到標題裡的字。
+    沒拿掉媒體名稱時，只有兩段的標題結尾是版面名稱才拿；剩下的標題少於 4 個字，或剩下的就是媒體名稱，照原樣。"""
+    brand = site_of(url).split(".")[0]
+    names = [n for n in {_squash(publisher), _squash(brand)} if len(n) >= (3 if _LATIN.fullmatch(n) else 2)]
+    body = title.strip().rstrip(" |-–—｜").strip()  # i18n-ok 標題分隔符號：結尾多一個分隔符號時先去掉
+    parts = _TITLE_SEP.split(body)
+    if len(parts) < 2:
+        return title
+    keep = list(parts)
+    dropped_site = False
+    while len(keep) > 1 and _names_site(keep[-1], names):
+        keep.pop()
+        dropped_site = True
+    while len(keep) > 1 and keep[-1].strip().casefold() in _SECTIONS and (dropped_site or len(keep) == 2):
+        keep.pop()
+    if len(keep) == len(parts):
+        return title
+    main = body
+    for p in parts[len(keep):][::-1]:
+        main = main[: main.rfind(p)].rstrip(" |-–—｜")  # i18n-ok 標題分隔符號
+    main = main.strip()
+    return main if len(main) >= 4 and _squash(main) not in names else title
+
+
 def extract(html: str, url: str) -> dict:
     """從 HTML 抽出標題、媒體、發布時間、正文段落。抽不到正文時 paragraphs 是空的。"""
     page = _Page()
@@ -415,8 +478,9 @@ def extract(html: str, url: str) -> dict:
     ld = articles[0] if articles else {}
     m = page.meta
     plain_title, site = split_title(page.title)
-    title = _text_of(m.get("og:title")) or _text_of(m.get("twitter:title")) or _text_of(ld.get("headline")) or plain_title
     publisher = _text_of(m.get("og:site_name")) or _text_of(ld.get("publisher")) or site or urlsplit(url).hostname or ""
+    title = clean_title(_text_of(m.get("og:title")) or _text_of(m.get("twitter:title")) or _text_of(ld.get("headline")) or plain_title,
+                        publisher, url)
     raw_times = [m.get(k, "") for k in _TIME_META] + [_text_of(ld.get("datePublished"))] + page.times
     raw = next((t for t in raw_times if t), "")
     published = next((parse_time(t) for t in raw_times if parse_time(t)), None)

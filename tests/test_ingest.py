@@ -168,6 +168,63 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(ingest.split_title("Fed holds rates - again"), ("Fed holds rates - again", ""))
         self.assertEqual(ingest.split_title("Fed holds rates - Example Wire"), ("Fed holds rates", "Example Wire"))
 
+    def test_clean_title_drops_site_and_section_suffixes(self):
+        cases = [
+            ("台積電2,350元還是甜甜價！張錫喊明年3,750元　台股上看6萬點 | 財經 | 三立新聞網  SETN.COM", "三立新聞網",
+             "https://www.setn.com/news/1", "台積電2,350元還是甜甜價！張錫喊明年3,750元　台股上看6萬點"),
+            ("台積電鉅額交易再現！成交12張均價2440.63元 相當7.05％漲幅 - 財經", "中時新聞網",
+             "https://www.chinatimes.com/realtimenews/1", "台積電鉅額交易再現！成交12張均價2440.63元 相當7.05％漲幅"),
+            ("TSMC Stock (TSM) Rises 3.5% as Chip Stocks Rally (Dec 1) | Gotrade", "Gotrade",
+             "https://www.heygotrade.com/en/news/x/", "TSMC Stock (TSM) Rises 3.5% as Chip Stocks Rally (Dec 1)"),
+            ("Chip stocks slide - Markets - Example Wire", "Example Wire", "https://example.com/a", "Chip stocks slide"),
+            ("範例晶圓廠法說會重點｜範例新聞網", "範例新聞網", "https://news.example.com.tw/a", "範例晶圓廠法說會重點"),
+        ]
+        for title, publisher, url, want in cases:
+            with self.subTest(title=title):
+                self.assertEqual(ingest.clean_title(title, publisher, url), want)
+
+    def test_clean_title_two_segment_section_label_goes(self):
+        self.assertEqual(ingest.clean_title("Apple vs Samsung - Tech", "Example Wire", "https://example.com/a"), "Apple vs Samsung")
+
+    def test_clean_title_keeps_headlines_that_only_look_like_suffixes(self):
+        cases = [
+            ("Fed holds rates - again", "Example Wire", "https://example.com/a"),  # 小寫結尾是標題的一部分
+            ("Example Wire | News", "Example Wire", "https://example.com/a"),  # 拿掉之後只剩媒體名稱
+            ("No separators here", "Example Wire", "https://example.com/a"),
+            ("AI | 新聞", "Example Wire", "https://example.com/a"),  # 剩下的少於 4 個字
+            # 名稱只是標題裡某個字的一部分、或只是標題結尾的一個字：不算媒體名稱
+            ("Oil rallies - Saudi output cut lifts prices", "FT", "https://www.ft.com/a"),
+            ("Markets rally - Japan stocks hit record", "AP", "https://apnews.com/a"),
+            ("Nvidia bets on chips - AI", "Taiwan News", "https://www.taiwannews.com.tw/a"),
+            ("China trade deal - Taiwan", "Focus Taiwan", "https://focustaiwan.tw/a"),
+            ("Stocks fall - Times", "The New York Times", "https://www.nytimes.com/a"),
+            ("Markets wobble - What it means for Google", "Google News", "https://news.google.com/a"),
+            ("Fed signals - medium-term view", "Medium", "https://medium.com/a"),
+            # com.sg、co.kr：網站名稱是 businesstimes、yna，不是 com、co
+            ("Asian markets rally - Commodities lift oil", "", "https://www.businesstimes.com.sg/a"),
+            ("Kospi hits high - Economy rebounds", "", "https://en.yna.co.kr/a"),
+        ]
+        for title, publisher, url in cases:
+            with self.subTest(title=title):
+                self.assertEqual(ingest.clean_title(title, publisher, url), title)
+
+    def test_clean_title_finds_the_site_in_more_shapes(self):
+        cases = [
+            ("Singapore budget - Zaobao", "", "https://www.zaobao.com.sg/a", "Singapore budget"),
+            ("Reuters poll: X - Y | Reuters", "Reuters", "https://www.reuters.com/a", "Reuters poll: X - Y"),  # 標題裡提到媒體名稱
+            ("CNN poll shows lead - CNN Politics", "CNN", "https://edition.cnn.com/a", "CNN poll shows lead"),
+            ("範例晶圓廠大漲 - 範例網", "範例網新聞中心", "https://news.example.com/a", "範例晶圓廠大漲"),  # 中文名稱的開頭
+            ("範例市場觀察：台股｜財經｜", "", "https://news.example.com.tw/a", "範例市場觀察：台股"),  # 結尾多一個分隔符號
+        ]
+        for title, publisher, url, want in cases:
+            with self.subTest(title=title):
+                self.assertEqual(ingest.clean_title(title, publisher, url), want)
+
+    def test_extract_cleans_the_og_title(self):
+        html = ('<html><head><meta property="og:title" content="範例晶圓廠擴產 | 財經 | 範例新聞網">'
+                '<meta property="og:site_name" content="範例新聞網"></head><body><article><p>範例正文。</p></article></body></html>')
+        self.assertEqual(ingest.extract(html, "https://news.example.com/a")["title"], "範例晶圓廠擴產")
+
     def test_charset_from_meta_tag(self):
         html = '<html><head><meta charset="big5"></head><body><article><p>範例晶圓廠</p></article></body></html>'
         got = types.SimpleNamespace(headers={"content-type": "text/html"}, body=html.encode("big5"), text=lambda: "")
