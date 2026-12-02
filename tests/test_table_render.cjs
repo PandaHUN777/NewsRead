@@ -4,10 +4,12 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-function render(blocks) {
+function render(blocks, tweak) {
   const paperEl = { innerHTML: "" };
   const bodyClass = new Set();
   const PR = {
+    art: (paperText, articleText) => (PR.noPdf && PR.noPdf() ? articleText : paperText),  // features.js 的 PR.art（ticket 131）
+    pageLabel: (page) => (PR.noPdf && PR.noPdf() ? PR.t("第 {n} 段", { n: page }) : PR.t("第 {page} 页", { page })),
     feature: () => true, noPdf: () => false,  // 有 PDF 的論文（features.js 不在這個測試裡載入）
     t: (s, v) => v ? s.replace(/\{(\w+)\}/g, (m, k) => v[k]) : s,
     icon: () => "",
@@ -54,6 +56,7 @@ function render(blocks) {
     },
     console,
   });
+  if (tweak) tweak(PR);
   PR.renderPaper();
   return paperEl.innerHTML;
 }
@@ -80,3 +83,15 @@ test("one malformed block does not blank the rest of the reader", () => {
   assert.match(html, /bad/);
 });
 
+
+test("a news article counts paragraphs, whole or partly translated", () => {
+  const blocks = [{ id: "p1", type: "para", page: 1, en: "Chips rallied.", zh: "晶片股上漲。" }];
+  const news = (PR) => { PR.noPdf = () => true; };  // 新聞沒有 PDF（ticket 131）
+  assert.match(render(blocks, news), /全文 1 段/);
+  const partial = render(blocks, (PR) => {
+    news(PR);
+    PR.state.paper.meta.pages = [{ n: 1 }, { n: 2 }, { n: 3 }];
+  });
+  assert.match(partial, /已譯 1 \/ 3 段/);
+  assert.doesNotMatch(partial, /页/);
+});

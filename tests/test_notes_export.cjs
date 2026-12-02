@@ -10,6 +10,8 @@ const exportSource = fs.readFileSync(path.join(__dirname, "../easyread/web/js/re
 function loadReader({ notes, blocks, entries = [] }) {
   const noopNode = { addEventListener() {}, classList: { add() {}, remove() {} }, contains() { return false; } };
   const PR = {
+    art: (paperText, articleText) => (PR.noPdf && PR.noPdf() ? articleText : paperText),  // features.js 的 PR.art（ticket 131）
+    pageLabel: (page) => (PR.noPdf && PR.noPdf() ? PR.t("第 {n} 段", { n: page }) : PR.t("第 {page} 页", { page })),
     state: { paper: { meta: {}, blocks }, reader: { notes }, discussion: { entries } },
     ls: { get: (_key, fallback) => fallback, set() {} },
     $: () => noopNode,
@@ -73,6 +75,8 @@ function loadExporter({ configured = false, selectedPath = "C:\\Vault", desktop 
     hasAttribute(name) { return name === "data-exp-vault"; },
   };
   const PR = {
+    art: (paperText, articleText) => (PR.noPdf && PR.noPdf() ? articleText : paperText),  // features.js 的 PR.art（ticket 131）
+    pageLabel: (page) => (PR.noPdf && PR.noPdf() ? PR.t("第 {n} 段", { n: page }) : PR.t("第 {page} 页", { page })),
     state: { paper: { meta: { title_en: "Paper" }, blocks: [] }, reader: { paper_note: { body: "note" }, notes: {}, ink }, discussion: { entries: [] } },
     ls: { get: (_key, fallback) => fallback, set() {} },
     $: () => dialog,
@@ -91,6 +95,7 @@ function loadExporter({ configured = false, selectedPath = "C:\\Vault", desktop 
   const window = { PR, ...(desktop ? { easyreadDesktop: { pickFolder: async () => selectedPath } } : {}) };
   vm.runInNewContext(exportSource, { window });
   return {
+    PR,
     requests,
     button,
     dialog,
@@ -140,4 +145,14 @@ test("Obsidian export warns about handwritten strokes but excludes deleted strok
   await app.click();
   const docs = app.requests.find(request => request.path === "/api/reader/export/obsidian").options.body.documents;
   assert.ok(docs.every(doc => doc.body.includes("本次匯出未包含 2 筆手寫註記。")));
+});
+
+test("a news article exports its note under an article-note heading", async () => {
+  const app = loadExporter({ configured: true });
+  app.PR.noPdf = () => true;  // 新聞沒有 PDF（ticket 131）
+  await app.click();
+  const sent = app.requests.find((request) => request.path === "/api/reader/export/obsidian").options.body.documents;
+  const analysis = sent.find((doc) => doc.kind === "analysis");
+  assert.match(analysis.body, /## 文章筆記/);
+  assert.doesNotMatch(analysis.body, /論文筆記/);
 });
