@@ -58,6 +58,9 @@ window.PR = window.PR || {};
     sourcesOf: (n) => PR.t("{n} 家媒體", { n }),
     sourcesTitle: PR.t("同一件事的各家報導"),
     unknownSource: PR.t("來源不明"), thisOne: PR.t("目前顯示"),
+    earlierTitle: PR.t("今天加進來、較早發布的"), earlierHint: PR.t("你今天加進來的，但不是今天的新聞"),
+    publishedOn: (d) => PR.t("發布 {date}", { date: d }),
+    importedToday: (t) => PR.t("今天 {time} 匯入", { time: t }),
   });
   const esc = (s) => PR.esc(s);
   const label = (map, key) => (own(map, key) ? map[key] : String(key == null ? "" : key));
@@ -95,6 +98,21 @@ window.PR = window.PR || {};
     return d.toLocaleTimeString(PR.lang === "en" ? "en-GB" : "zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Taipei" });
   }
 
+  /* 發布在 date（台北，YYYY-MM-DD）以外的日子：顯示日期，不只時間。沒有 date 時當成同一天 */
+  function otherDay(at, date) {
+    const d = new Date(at);
+    if (!date || Number.isNaN(d.getTime())) return false;
+    return d.toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" }) !== date;
+  }
+
+  /* 月/日 時:分（台北）：較早發布的那一區顯示發布日期 */
+  function dayTime(at) {
+    const d = new Date(at);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleString(PR.lang === "en" ? "en-GB" : "zh-TW",
+      { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Taipei" });
+  }
+
   function badge(level, tx) {
     return `<span class="imp ${own(BADGE, level) ? BADGE[level] : "u"}">${esc(label(tx.levels, level))}</span>`;
   }
@@ -123,13 +141,13 @@ window.PR = window.PR || {};
   }
 
   /* 同一件事有好幾家報導（Story，ticket 20）：收合的清單，點開看各家來源 */
-  function sourcesHtml(item, tx) {
+  function sourcesHtml(item, tx, date) {
     tx = tx || T();
     const list = Array.isArray(item.sources) ? item.sources : [];
     if (list.length < 2) return "";
     const rows = list.map((src) => {
       const t = time(src);
-      const when = !t ? "" : src.time_known === false ? tx.importedAt(t) : t;
+      const when = !t ? "" : src.time_known === false ? tx.importedAt(t) : otherDay(src.at, date) ? tx.publishedOn(dayTime(src.at)) : t;
       const name = src.publisher ? `<span data-no-i18n>${esc(src.publisher)}</span>` : esc(tx.unknownSource);
       const mark = src.id === item.id ? ` <span class="muted">${esc(tx.thisOne)}</span>` : "";
       return `<li><a href="${esc(readerHref(src.id))}"${src.id === item.id ? ' aria-current="true"' : ""}>${name}</a>`
@@ -139,11 +157,17 @@ window.PR = window.PR || {};
       + `${esc(tx.sourcesOf(list.length))}</summary><ul>${rows}</ul></details>`;
   }
 
-  function rowHtml(item, tx, index, S) {
+  function rowHtml(item, tx, index, S, earlier) {
     tx = tx || T();
     const t = time(item);
-    const when = !t ? "" : item.time_known === false
-      ? `<span title="${esc(tx.importedTitle)}">${esc(tx.importedAt(t))}</span>` : `<span>${esc(t)}</span>`;
+    const date = S && S.date;
+    let when = !t ? "" : item.time_known === false
+      ? `<span title="${esc(tx.importedTitle)}">${esc(tx.importedAt(t))}</span>`
+      : otherDay(item.at, date) ? `<span>${esc(tx.publishedOn(dayTime(item.at)))}</span>` : `<span>${esc(t)}</span>`;  // 併進今天 Story 的較早報導
+    if (earlier) {  // 較早發布、今天匯入（ticket 163）：發布日期和今天幾點匯入
+      const pub = dayTime(item.at), added = item.added_at ? time({ at: item.added_at }) : "";
+      when = (pub ? `<span>${esc(tx.publishedOn(pub))}</span>` : "") + (added ? `<span>${esc(tx.importedToday(added))}</span>` : "");
+    }
     const meta = [item.publisher ? `<span data-no-i18n>${esc(item.publisher)}</span>` : "", when,
                   item.preview_only ? `<span class="chip warn">${esc(tx.preview)}</span>` : "",
                   item.stale ? `<span class="chip warn">${esc(tx.stale)}</span>` : "",
@@ -160,7 +184,7 @@ window.PR = window.PR || {};
     const sub = tt.sub && tt.sub !== tt.main && !item.same_language ? `<div class="t-sub" lang="${esc(tt.subLang || "")}" data-no-i18n>${esc(tt.sub)}</div>` : "";
     return `<article class="story"${at}><div class="aside">${badge(item.importance, tx)}</div>`
       + `<div class="t"><a href="${esc(readerHref(item.id))}" data-no-i18n>${esc(tt.main)}</a>${sub}</div>`
-      + `<div class="meta">${meta}</div>${sourcesHtml(item, tx)}${why}`
+      + `<div class="meta">${meta}</div>${sourcesHtml(item, tx, date)}${why}`
       + (ents || top ? `<div class="ents">${ents}${top}</div>` : "") + detailHtml(item, tx) + `</article>`;
   }
 
@@ -193,15 +217,27 @@ window.PR = window.PR || {};
     return h;
   }
 
+  /* 今天匯入、發布在今天以前的（ticket 163）：放在今天的列表後面，不分重要度組，伺服器已經依重要度排好 */
+  function earlierHtml(S, tx) {
+    const list = Array.isArray(S.earlier) ? S.earlier : [];
+    if (!list.length) return "";
+    const n = Math.max(Number(S.earlierTotal) || 0, list.length);
+    const count = n > list.length ? tx.countShownOf(n, list.length) : tx.countOf(n);
+    return `<section class="group earlier" aria-labelledby="earlierTitle"><h2 class="section-title" id="earlierTitle">${esc(tx.earlierTitle)}`
+      + ` <span class="count">${esc(count)}</span><span class="hint">${esc(tx.earlierHint)}</span></h2>`
+      + `<div class="card">${list.map((i) => rowHtml(i, tx, null, S, true)).join("")}</div></section>`;
+  }
+
   function listHtml(S, tx) {
     const all = LEVELS.reduce((n, l) => n + (Number((S.counts || {})[l]) || 0), 0);
+    const earlier = earlierHtml(S, tx);
     if (!S.items.length) {
       if (!all && !S.entity) {
         return `<div class="empty"><h2>${esc(tx.emptyTitle)}</h2><p>${esc(tx.emptyBody)}</p>`
           + `<p class="acts"><a class="btn sm" href="/entities">${esc(tx.emptyEntities)}</a>`
-          + `<button type="button" class="btn sm line" data-act="paste">${esc(tx.emptyPaste)}</button></p></div>`;
+          + `<button type="button" class="btn sm line" data-act="paste">${esc(tx.emptyPaste)}</button></p></div>` + earlier;
       }
-      return `<div class="empty"><p>${esc(tx.noMatch)}</p></div>`;
+      return `<div class="empty"><p>${esc(tx.noMatch)}</p></div>` + earlier;
     }
     let h = `<p class="muted shown">${esc(tx.shownOf(S.items.length, S.total))}</p>${groupsHtml(S, tx)}`;
     if (S.more) {
@@ -209,7 +245,7 @@ window.PR = window.PR || {};
         ? `<p><button type="button" class="btn ghost" data-act="more"${S.busy ? ' aria-disabled="true"' : ""}>${esc(tx.more)}</button></p>`
         : `<p class="muted">${esc(tx.moreCapped(S.total - S.items.length))}</p>`;
     }
-    return h;
+    return h + earlier;
   }
 
   function errorHtml(S, tx) {
@@ -249,7 +285,8 @@ window.PR = window.PR || {};
 
   /* ---------- 頁面 ---------- */
   const S = { status: "loading", levels: DEFAULT_LEVELS.slice(), entity: "", limit: PAGE, items: [], counts: {}, entities: [],
-              total: 0, more: false, truncated: false, date: "", busy: false, error: null, pending: 0, triageBlock: null };
+              total: 0, more: false, truncated: false, date: "", busy: false, error: null, pending: 0, triageBlock: null,
+              earlier: [], earlierTotal: 0 };
   let seq = 0;
 
   function find(view, focus) {
@@ -295,7 +332,8 @@ window.PR = window.PR || {};
       Object.assign(S, { items: Array.isArray(data.items) ? data.items : [], counts: data.counts || {},
                          entities: Array.isArray(data.entities) ? data.entities : [], total: data.total || 0, more: !!data.more,
                          truncated: !!data.truncated, date: data.date || "", status: "ready", error: null,
-                         pending: Number(data.pending) || 0, triageBlock: data.triage_block || null });
+                         pending: Number(data.pending) || 0, triageBlock: data.triage_block || null,
+                         earlier: Array.isArray(data.earlier) ? data.earlier : [], earlierTotal: Number(data.earlier_total) || 0 });
       if (S.entity && !S.entities.some((e) => e.id === S.entity)) {  // 選的對象這次沒資料：名稱沿用上一次的，不顯示 ID
         const old = (before || []).find((e) => e.id === S.entity);
         S.entities = S.entities.concat({ id: S.entity, name: old ? old.name : S.entity, count: 0 });
@@ -340,7 +378,7 @@ window.PR = window.PR || {};
     }
   }
 
-  PR.today = { params, toggleLevel, nextLimit, readerHref, errorKind, rowHtml, detailHtml, sourcesHtml, viewHtml, focusFor,
+  PR.today = { params, toggleLevel, nextLimit, readerHref, errorKind, rowHtml, detailHtml, sourcesHtml, earlierHtml, viewHtml, focusFor,
                load, onChange, onClick, state: S, timeoutMs: TIMEOUT_MS, DEFAULT_LEVELS, PAGE, MAX_LIMIT };
 
   document.addEventListener("DOMContentLoaded", () => {
