@@ -294,3 +294,47 @@ test("searching the library matches the outlet name", () => {
   L.q = "三立";
   assert.deepEqual(L.filtered().map((i) => i.id), ["n1"]);
 });
+
+// Ticket 159：新聞一段算一個翻譯單位，進度寫「段」；PDF 照舊寫「页」
+test("news translation progress counts paragraphs, papers keep pages", () => {
+  const { PR, node } = setupLibraryEnvironment();
+  const L = PR.lib;
+  PR.usageShort = () => "";
+  PR.targetName = () => "中文";
+  // textitem._translation 的真實形狀：每段都算 done，還沒譯的段記在 en_pages
+  const news = { id: "n1", kind: "text", title_zh: "新聞", pages: 22, done_pages: 22, en_pages: 16, todo: "", added: "2026-12-01T00:00:00Z" };
+  const paper = { id: "p1", kind: "pdf", title_zh: "論文", pages: 12, done_pages: 4, en_pages: 0, todo: "5-12", added: "2026-12-01T00:00:00Z" };
+  assert.match(L.jobLine(news), /已译 6\/22 段/);
+  assert.match(L.jobLine(paper), /已译 4\/12 页/);
+  assert.match(L.jobLine({ ...news, job: { state: "running", message: "正在翻译第 7–9 段", done: 6, total: 16 } }), /6\/16 段/);
+  assert.match(L.jobLine({ ...news, job: { state: "partial", failed: { 3: "x", 4: "y" } } }), /2 段没译成功/);
+  assert.match(L.jobLine({ ...news, job: { state: "partial", read: true, failed: { 3: "x" } } }), /1 段没整理成功/);
+
+  L.items = [news, paper,
+    { ...news, id: "n2", en_pages: 1, job: { state: "partial", failed: { 3: "x" }, error: "e" } },
+    { ...news, id: "n3", job: { state: "running", message: "正在翻译第 7–9 段", done: 6, total: 16 } }];
+  // 還沒譯完的新聞：詳情面板走「英文原文」那一支
+  L.selected = "n1"; PR.renderDetail();
+  let html = node("#detail").innerHTML;
+  assert.match(html, /英文原文：22 \/ 22 段/);
+  assert.match(html, /其中 6 段已译/);
+  assert.doesNotMatch(html, /页|pick-pages/);
+
+  L.selected = "n2"; PR.renderDetail();
+  html = node("#detail").innerHTML;
+  assert.match(html, /其中 21 段已译/);
+  assert.match(html, /第 3 段没译成功：/);
+  assert.match(html, /重试这 1 段/);
+  assert.doesNotMatch(html, /页/);
+
+  L.selected = "n3"; PR.renderDetail();
+  html = node("#detail").innerHTML;
+  assert.match(html, /（6\/16 段）/);
+  assert.doesNotMatch(html, /页/);
+
+  L.selected = "p1"; PR.renderDetail();
+  html = node("#detail").innerHTML;
+  assert.match(html, /译文：4 \/ 12 页/);
+  assert.match(html, /继续翻译剩下的页/);
+  assert.match(html, /data-d="pick-pages"/);
+});
