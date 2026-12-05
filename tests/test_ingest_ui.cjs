@@ -96,7 +96,7 @@ test("pasting text that is not a news URL is left alone", () => {
 });
 
 /* 對話框的行為：用一個小型的假 DOM（每個 #id 是一個固定的槽，shell() 重畫時清空），不解析 HTML */
-function dialogSetup(api) {
+function dialogSetup(api, globals) {
   const listeners = {};
   const winListeners = {};
   const slots = {};
@@ -135,7 +135,7 @@ function dialogSetup(api) {
     createElement: () => box,
   };
   const PR = { t: (s) => s, esc: String, lang: "zh-TW", emit() {}, api };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../easyread/web/js/common/ingest.js"), "utf8"), { window: { PR, addEventListener(type, fn, capture) { (winListeners[type] = winListeners[type] || []).push([fn, capture]); } }, document, URL, PR });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../easyread/web/js/common/ingest.js"), "utf8"), { window: { PR, addEventListener(type, fn, capture) { (winListeners[type] = winListeners[type] || []).push([fn, capture]); } }, document, URL, PR, ...(globals || {}) });
   const click = (act) => box.listeners.click.forEach((fn) => fn({ target: { closest: () => ({ dataset: { act } }) } }));
   const submitManual = (fields) => {
     const elements = Object.fromEntries(["title", "publisher", "published_at", "url", "text"].map((k) => [k, { value: fields[k] || "" }]));
@@ -197,6 +197,83 @@ test("retry resends the last request body", async () => {
   await tick();
   assert.deepEqual(bodies.map((b) => b.url || b.text),
     ["https://news.example.com/x", "https://news.example.com/x", "Example manual text.", "Example manual text."]);
+});
+
+/* 手動填的發布時間：常見寫法都收，沒寫時區用這台電腦的時區；不存在、有兩個的時刻和看不懂的原樣送出 */
+function withTz(tz, fn) {
+  const before = process.env.TZ;
+  process.env.TZ = tz;
+  try { fn(); } finally { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; }
+}
+
+test("manual publish time: common forms get this computer's time zone", () => {
+  const { PR } = dialogSetup(() => fail("internal", "unused"));
+  withTz("Asia/Taipei", () => {
+    for (const v of ["2026-11-10 13:30", "2026/11/10 13:30", "2026.11.10 13:30", "2026年11月10日 13:30", "2026年11月10日13:30",
+      "２０２６－１１－１０　１３：３０", " 2026-11-10T13:30 ", "2026-11-10T13:30"]) {
+      assert.equal(PR.normalizePublished(v), "2026-11-10T13:30+08:00", v);
+    }
+    assert.equal(PR.normalizePublished("2026-1-5 9:05:07"), "2026-01-05T09:05:07+08:00");
+    assert.equal(PR.normalizePublished("2026-11-10 13:30 +0800"), "2026-11-10T13:30+0800", "a written zone is kept");
+    assert.equal(PR.normalizePublished("2026-11-10T05:30z"), "2026-11-10T05:30Z");
+    assert.equal(PR.normalizePublished("2026-11-10T13:30-05:00"), "2026-11-10T13:30-05:00");
+    for (const v of ["2026-02-30 10:00", "2026-11-10 24:00", "2026-11-10", "yesterday", "13:30"]) {
+      assert.equal(PR.normalizePublished(v), v, "left for the server to reject: " + v);
+    }
+    assert.equal(PR.normalizePublished(""), "");
+    assert.equal(PR.normalizePublished(null), "");
+  });
+  withTz("America/New_York", () => {
+    assert.equal(PR.normalizePublished("2026-07-01 09:00"), "2026-07-01T09:00-04:00", "summer time");
+    assert.equal(PR.normalizePublished("2026-12-01 09:00"), "2026-12-01T09:00-05:00");
+    assert.equal(PR.normalizePublished("2026-03-08 02:30"), "2026-03-08 02:30", "skipped hour");
+    assert.equal(PR.normalizePublished("2026-11-01 01:30"), "2026-11-01 01:30", "repeated hour");
+  });
+});
+
+/* 有 Temporal 的瀏覽器（桌面版的 Electron）走 Temporal：Node 22 沒有 Temporal，這裡用一個假的檢查怎麼呼叫它 */
+test("manual publish time: with Temporal, the zone comes from Temporal and impossible times are not guessed", () => {
+  const calls = [];
+  const Temporal = {
+    Now: { timeZoneId: () => "Asia/Taipei" },
+    PlainDateTime: {
+      from(fields, opts) {
+        calls.push(["from", fields, opts.overflow]);
+        if (fields.month === 2 && fields.day === 30) throw new RangeError("no such day");
+        return {
+          toZonedDateTime(zone, o) {
+            calls.push(["zone", zone, o.disambiguation]);
+            if (fields.hour === 2) throw new RangeError("skipped or repeated");
+            return { offset: "+08:00" };
+          },
+        };
+      },
+    },
+  };
+  const { PR } = dialogSetup(() => fail("internal", "unused"), { Temporal });
+  withTz("America/New_York", () => {  // Date 的時區不同：結果要是 Temporal 給的
+    assert.equal(PR.normalizePublished("2026/11/10 13:30:05"), "2026-11-10T13:30:05+08:00");
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["from", { year: 2026, month: 11, day: 10, hour: 13, minute: 30, second: 5 }, "reject"],
+    ["zone", "Asia/Taipei", "reject"],
+  ]);
+  assert.equal(PR.normalizePublished("2026-02-30 10:00"), "2026-02-30 10:00", "no such day");
+  assert.equal(PR.normalizePublished("2026-03-08 02:30"), "2026-03-08 02:30", "skipped or repeated hour");
+  assert.equal(PR.normalizePublished("2026-11-10 13:30Z"), "2026-11-10T13:30Z", "a written zone does not ask Temporal");
+  assert.equal(calls.filter((c) => c[0] === "from").length, 3);
+});
+
+test("the manual form sends the normalised publish time", async () => {
+  const bodies = [];
+  const { PR, click, submitManual } = dialogSetup((url, opts) => { bodies.push(opts.body); return fail("internal", "fixed"); });
+  PR.openIngest();
+  click("manual");
+  withTz("Asia/Taipei", () => submitManual({ text: "Example manual text.", published_at: "2026/11/10 13:30" }));
+  await tick();  // 前一次送出還在忙時不收新的
+  submitManual({ text: "Example manual text.", published_at: "" });
+  await tick();
+  assert.deepEqual(bodies.map((b) => b.published_at), ["2026-11-10T13:30+08:00", ""]);
 });
 
 test("a late response does not overwrite a newer one", async () => {
